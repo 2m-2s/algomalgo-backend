@@ -1,0 +1,56 @@
+# Codex 명령 권한 규칙. .claude/settings.json의 allow/ask/deny 중 명령(Bash) 규칙과 같은 내용을 유지한다.
+# 두 파일은 형식이 달라 서로 참조할 수 없으므로, 한쪽을 바꾸면 다른 쪽도 같이 바꾼다. (이슈 #30)
+# Read(.env, *.pem, *.key) 차단은 Codex 규칙으로 표현할 수 없어 옮기지 않았다.
+# 여러 규칙이 겹치면 forbidden > prompt > allow 순으로 가장 엄격한 것이 적용된다.
+
+# ---- allow ----
+prefix_rule(pattern = ["./gradlew"], decision = "allow")
+prefix_rule(pattern = ["git", ["status", "diff", "log", "fetch", "switch", "add"]], decision = "allow")
+prefix_rule(pattern = ["gh", "issue", ["view", "list", "edit", "develop"]], decision = "allow")
+prefix_rule(pattern = ["gh", "label", "list"], decision = "allow")
+prefix_rule(pattern = ["gh", "project", ["list", "view", "field-list", "item-add", "item-edit"]], decision = "allow")
+prefix_rule(pattern = ["gh", "api", ["/orgs/2m-2s/issue-fields", "orgs/2m-2s/issue-fields"]], decision = "allow")
+
+# ---- ask (prompt) ----
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "작업 브랜치만 push한다. main·develop 직접 push 금지.",
+    match = ["git push -u origin HEAD"],
+)
+prefix_rule(pattern = ["git", "commit"], decision = "prompt")
+prefix_rule(pattern = ["gh", "issue", "create"], decision = "prompt", justification = "이슈는 초안을 사람에게 보여 주고 허락받은 뒤 만든다.")
+prefix_rule(pattern = ["gh", "pr", ["create", "edit"]], decision = "prompt", justification = "PR은 초안을 사람에게 보여 주고 허락받은 뒤 만든다.")
+
+# ---- deny (forbidden) ----
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f"]],
+    decision = "forbidden",
+    justification = "force push 금지.",
+    match = ["git push --force", "git push -f"],
+)
+prefix_rule(
+    pattern = ["git", "push", "origin", ["main", "develop"]],
+    decision = "forbidden",
+    justification = "main·develop에 직접 push 금지. 작업 브랜치를 push하고 PR로 머지한다.",
+    match = ["git push origin main", "git push origin develop"],
+    not_match = ["git push origin feat/#27-solution-list"],
+)
+prefix_rule(
+    pattern = ["git", "reset", "--hard"],
+    decision = "forbidden",
+    justification = "되돌릴 수 없는 변경이라 금지.",
+    match = ["git reset --hard HEAD~1"],
+)
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "forbidden",
+    justification = "PR 머지는 사람이 한다.",
+    match = ["gh pr merge 29"],
+)
+prefix_rule(
+    pattern = ["gh", "pr", "review"],
+    decision = "forbidden",
+    justification = "리뷰 승인은 사람이 한다.",
+    match = ["gh pr review 29 --approve"],
+)
