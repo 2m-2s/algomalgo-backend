@@ -52,8 +52,15 @@ spring:
     scheduling:
       pool:
         size: 2
-  # [GitHub 담당자] OAuth 로그인은 spring.security.oauth2.client.registration.github.* 에 추가한다
-  # (client-id/secret은 .env 의 GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET 으로 받는다)
+  # FUNC-AUTH-001: GitHub OAuth App의 자격 증명과 콜백 경로를 등록한다.
+  security:
+    oauth2:
+      client:
+        registration:
+          github:
+            client-id: ${GITHUB_CLIENT_ID}
+            client-secret: ${GITHUB_CLIENT_SECRET}
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
 
 server:
   port: 8080
