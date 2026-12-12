@@ -21,12 +21,14 @@ public class OAuthAttemptRepository {
 			return 1
 			""", Long.class);
 
-	private static final RedisScript<String> CONSUME = RedisScript.of("""
+	private static final RedisScript<String> MATCH_REQUEST = RedisScript.of("""
 			if redis.call('HGET', KEYS[1], 'state') ~= ARGV[1] then
 				return nil
 			end
 			local request = redis.call('HGET', KEYS[1], 'request')
-			redis.call('HDEL', KEYS[1], 'request')
+			if ARGV[2] == 'true' then
+				redis.call('HDEL', KEYS[1], 'request')
+			end
 			return request or nil
 			""", String.class);
 
@@ -42,13 +44,23 @@ public class OAuthAttemptRepository {
 				Long.toString(ATTEMPT_TTL.toSeconds()));
 	}
 
+	// FUNC-AUTH-002: 세션과 state가 일치하는 최신 요청을 소모 없이 조회함.
+	public Optional<String> load(String browserSessionId, String state) {
+		return findMatching(browserSessionId, state, false);
+	}
+
 	// FUNC-AUTH-002: 세션과 state가 일치하는 최신 요청을 원자적으로 한 번만 가져옴.
 	public Optional<String> consume(String browserSessionId, String state) {
+		return findMatching(browserSessionId, state, true);
+	}
+
+	private Optional<String> findMatching(String browserSessionId, String state, boolean consume) {
 		if (browserSessionId == null || state == null || state.isBlank()) {
 			return Optional.empty();
 		}
 
-		String request = redis.execute(CONSUME, List.of(KEY_PREFIX + browserSessionId), state);
+		String request = redis.execute(MATCH_REQUEST, List.of(KEY_PREFIX + browserSessionId), state,
+				Boolean.toString(consume));
 		return Optional.ofNullable(request);
 	}
 }
