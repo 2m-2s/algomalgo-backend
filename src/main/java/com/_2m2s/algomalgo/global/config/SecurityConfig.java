@@ -4,6 +4,8 @@ import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -12,10 +14,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-/**
- * 개발용 임시 설정: 모든 요청 허용, CSRF 비활성.
- * GitHub 로그인·세션 인증·UNAUTHORIZED 응답은 auth 담당이 이 파일을 고쳐서 구현한다.
- */
+/** FUNC-AUTH-001, FUNC-AUTH-005 공개 경로와 인증 필수 경로를 정의한다. */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
@@ -27,13 +26,27 @@ public class SecurityConfig {
 	}
 
 	@Bean
-	public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+	public SecurityFilterChain filterChain(HttpSecurity http, Environment environment) throws Exception {
 		http.csrf(AbstractHttpConfigurer::disable)
 				.cors(cors -> cors.configurationSource(corsConfigurationSource()))
 				.formLogin(AbstractHttpConfigurer::disable)
 				.httpBasic(AbstractHttpConfigurer::disable)
-				// 로그인 구현 전까지는 모든 요청 허용
-				.authorizeHttpRequests(auth -> auth.anyRequest().permitAll());
+				.logout(AbstractHttpConfigurer::disable)
+				.authorizeHttpRequests(auth -> {
+					auth.requestMatchers(HttpMethod.GET,
+							"/oauth2/authorization/github",
+							"/login/oauth2/code/github",
+							"/actuator/health").permitAll();
+					// FUNC-AUTH-008: 탈퇴 취소는 일반 로그인 대신 재인증 결과를 확인한다.
+					auth.requestMatchers(HttpMethod.POST, "/api/auth/withdrawal/cancel").permitAll();
+
+					if (environment.matchesProfiles("local")) {
+						auth.requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**",
+								"/v3/api-docs", "/v3/api-docs/**").permitAll();
+					}
+
+					auth.anyRequest().authenticated();
+				});
 		return http.build();
 	}
 
