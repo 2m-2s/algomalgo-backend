@@ -70,4 +70,14 @@ public class User extends BaseTimeEntity {
 		this.email = publicEmail;
 		this.profileImageUrl = profileImageUrl;
 	}
+
+	// FUNC-AUTH-002: 검증된 새 값이 있는 GitHub 프로필 항목만 갱신함.
+	public void refreshGithubProfile(String githubLogin, String profileImageUrl) {
+		if (githubLogin != null) {
+			this.githubLogin = githubLogin;
+		}
+		if (profileImageUrl != null) {
+			this.profileImageUrl = profileImageUrl;
+		}
+	}
 }
