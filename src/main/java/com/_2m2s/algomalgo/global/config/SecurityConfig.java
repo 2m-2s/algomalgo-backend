@@ -13,6 +13,7 @@ import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResp
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
 import org.springframework.security.oauth2.client.endpoint.RestClientAuthorizationCodeTokenResponseClient;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -57,6 +58,12 @@ public class SecurityConfig {
 	@Bean
 	public OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> authorizationCodeTokenClient() {
 		return new RestClientAuthorizationCodeTokenResponseClient();
+	}
+
+	// FUNC-AUTH-002: GitHub 공개 프로필 조회에 사용하는 HTTP 클라이언트임.
+	@Bean
+	public RestClient githubProfileRestClient() {
+		return RestClient.create();
 	}
 
 	@Bean

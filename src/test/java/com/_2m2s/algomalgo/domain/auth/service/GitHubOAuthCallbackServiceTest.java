@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -37,6 +38,8 @@ import org.springframework.security.oauth2.core.endpoint.OAuth2AccessTokenRespon
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
 import org.springframework.security.oauth2.core.endpoint.PkceParameterNames;
+import org.springframework.session.Session;
+import org.springframework.session.SessionRepository;
 
 @ExtendWith(MockitoExtension.class)
 class GitHubOAuthCallbackServiceTest {
@@ -51,6 +54,9 @@ class GitHubOAuthCallbackServiceTest {
 
 	@Mock
 	private OAuthAttemptRepository attempts;
+
+	@Mock
+	private SessionRepository<Session> sessions;
 
 	@Mock
 	private ClientRegistrationRepository registrations;
@@ -68,7 +74,7 @@ class GitHubOAuthCallbackServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new GitHubOAuthCallbackService(authorizationRequests, attempts, registrations, tokenClient);
+		service = new GitHubOAuthCallbackService(authorizationRequests, attempts, sessions, registrations, tokenClient);
 		request = new MockHttpServletRequest("GET", "/login/oauth2/code/github");
 		request.getSession();
 		request.setParameter(OAuth2ParameterNames.STATE, STATE);
@@ -90,13 +96,15 @@ class GitHubOAuthCallbackServiceTest {
 		var tokens = tokenResponse();
 		stubTokenExchange();
 		when(tokenClient.getTokenResponse(any())).thenReturn(tokens);
+		when(sessions.findById(request.getSession(false).getId())).thenReturn(mock(Session.class));
 		when(attempts.isLatest(request.getSession(false).getId(), STATE)).thenReturn(true);
 
 		var result = service.exchange(request, response);
 
-		var order = inOrder(authorizationRequests, tokenClient, attempts);
+		var order = inOrder(authorizationRequests, tokenClient, sessions, attempts);
 		order.verify(authorizationRequests).removeAuthorizationRequest(request, response);
 		order.verify(tokenClient).getTokenResponse(grant.capture());
+		order.verify(sessions).findById(request.getSession(false).getId());
 		order.verify(attempts).isLatest(request.getSession(false).getId(), STATE);
 
 		var exchange = grant.getValue().getAuthorizationExchange();
@@ -113,11 +121,24 @@ class GitHubOAuthCallbackServiceTest {
 	@Test
 	void rejectsRequestReplacedDuringTokenExchange() {
 		stubTokenExchange();
+		when(sessions.findById(request.getSession(false).getId())).thenReturn(mock(Session.class));
 		when(tokenClient.getTokenResponse(any())).thenReturn(tokenResponse());
 
 		var failure = assertThrows(BusinessException.class, () -> service.exchange(request, response));
 
 		assertEquals(AuthErrorCode.INVALID_OAUTH_STATE, failure.getErrorCode());
+	}
+
+	// FUNC-AUTH-002: 요청에 세션이 있어도 Redis에서 만료됐으면 교환 결과를 거절함.
+	@Test
+	void rejectsSessionMissingFromRedis() {
+		stubTokenExchange();
+		when(tokenClient.getTokenResponse(any())).thenReturn(tokenResponse());
+
+		var failure = assertThrows(BusinessException.class, () -> service.exchange(request, response));
+
+		assertEquals(AuthErrorCode.INVALID_OAUTH_STATE, failure.getErrorCode());
+		verifyNoInteractions(attempts);
 	}
 
 	// FUNC-AUTH-002: 이미 소모됐거나 불일치하는 state는 GitHub에 전달하지 않음.

@@ -26,6 +26,8 @@ import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequ
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationResponse;
 import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
 import org.springframework.security.oauth2.core.endpoint.PkceParameterNames;
+import org.springframework.session.Session;
+import org.springframework.session.SessionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -35,14 +37,17 @@ class GitHubOAuthCallbackService {
 
 	private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> authorizationRequests;
 	private final OAuthAttemptRepository attempts;
+	private final SessionRepository<? extends Session> sessions;
 	private final ClientRegistrationRepository registrations;
 	private final OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> tokenClient;
 
 	GitHubOAuthCallbackService(AuthorizationRequestRepository<OAuth2AuthorizationRequest> authorizationRequests,
-			OAuthAttemptRepository attempts, ClientRegistrationRepository registrations,
+			OAuthAttemptRepository attempts, SessionRepository<? extends Session> sessions,
+			ClientRegistrationRepository registrations,
 			OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> tokenClient) {
 		this.authorizationRequests = authorizationRequests;
 		this.attempts = attempts;
+		this.sessions = sessions;
 		this.registrations = registrations;
 		this.tokenClient = tokenClient;
 	}
@@ -62,21 +67,42 @@ class GitHubOAuthCallbackService {
 			throw new BusinessException(GlobalErrorCode.INVALID_INPUT);
 		}
 
+		OAuth2AuthorizationRequest authorization;
 		try {
-			var authorization = authorizationRequests.removeAuthorizationRequest(request, response);
-			GitHubOAuthPurpose purpose = resolveSavedPurpose(authorization);
-			if (error != null) {
-				throw new BusinessException(OAuth2ErrorCodes.ACCESS_DENIED.equals(error)
-						? AuthErrorCode.GITHUB_AUTH_DENIED : AuthErrorCode.GITHUB_AUTH_FAILED);
-			}
+			authorization = authorizationRequests.removeAuthorizationRequest(request, response);
+		} catch (DataAccessException e) {
+			throw new BusinessException(GlobalErrorCode.SERVICE_UNAVAILABLE);
+		}
 
-			OAuth2AccessTokenResponse tokens = exchangeCode(authorization, code);
-			HttpSession currentSession = request.getSession(false);
-			if (currentSession == null || !sessionId.equals(currentSession.getId())
-					|| !attempts.isLatest(sessionId, state)) {
+		GitHubOAuthPurpose purpose = resolveSavedPurpose(authorization);
+		if (error != null) {
+			throw new BusinessException(OAuth2ErrorCodes.ACCESS_DENIED.equals(error)
+					? AuthErrorCode.GITHUB_AUTH_DENIED : AuthErrorCode.GITHUB_AUTH_FAILED);
+		}
+
+		ClientRegistration registration = registrations.findByRegistrationId(GITHUB_REGISTRATION_ID);
+		if (registration == null) {
+			throw new BusinessException(GlobalErrorCode.INTERNAL_SERVER_ERROR);
+		}
+		var result = new VerifiedExchange(purpose, sessionId, registration, authorization,
+				exchangeCode(registration, authorization, code));
+		requireLatest(request, result);
+		return result;
+	}
+
+	// FUNC-AUTH-002: 브라우저 세션이 Redis에 남아 있고 해당 state가 최신인지 확인함.
+	void requireLatest(HttpServletRequest request, VerifiedExchange exchange) {
+		String sessionId = exchange.browserSessionId();
+		HttpSession currentSession = request.getSession(false);
+		if (currentSession == null || !sessionId.equals(currentSession.getId())) {
+			throw new BusinessException(AuthErrorCode.INVALID_OAUTH_STATE);
+		}
+
+		try {
+			if (sessions.findById(sessionId) == null
+					|| !attempts.isLatest(sessionId, exchange.authorization().getState())) {
 				throw new BusinessException(AuthErrorCode.INVALID_OAUTH_STATE);
 			}
-			return new VerifiedExchange(purpose, authorization, tokens);
 		} catch (DataAccessException e) {
 			throw new BusinessException(GlobalErrorCode.SERVICE_UNAVAILABLE);
 		}
@@ -99,11 +125,8 @@ class GitHubOAuthCallbackService {
 	}
 
 	// FUNC-AUTH-002: 저장한 콜백 주소와 PKCE 검증값을 사용해 인가 코드를 교환함.
-	private OAuth2AccessTokenResponse exchangeCode(OAuth2AuthorizationRequest authorization, String code) {
-		ClientRegistration registration = registrations.findByRegistrationId(GITHUB_REGISTRATION_ID);
-		if (registration == null) {
-			throw new BusinessException(GlobalErrorCode.INTERNAL_SERVER_ERROR);
-		}
+	private OAuth2AccessTokenResponse exchangeCode(ClientRegistration registration,
+			OAuth2AuthorizationRequest authorization, String code) {
 		var response = OAuth2AuthorizationResponse.success(code)
 				.redirectUri(authorization.getRedirectUri())
 				.state(authorization.getState())
@@ -130,8 +153,8 @@ class GitHubOAuthCallbackService {
 	}
 
 	/** FUNC-AUTH-002 목적별 후속 처리가 사용할 교환 결과를 auth 서비스 패키지 안에서 전달함. */
-	record VerifiedExchange(GitHubOAuthPurpose purpose, OAuth2AuthorizationRequest authorization,
-			OAuth2AccessTokenResponse tokens) {
+	record VerifiedExchange(GitHubOAuthPurpose purpose, String browserSessionId, ClientRegistration registration,
+			OAuth2AuthorizationRequest authorization, OAuth2AccessTokenResponse tokens) {
 
 		// FUNC-AUTH-002: 문자열에는 인증 목적만 표시함.
 		@Override
