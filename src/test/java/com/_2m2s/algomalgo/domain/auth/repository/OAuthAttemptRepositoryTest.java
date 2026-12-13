@@ -1,7 +1,9 @@
 package com._2m2s.algomalgo.domain.auth.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +39,9 @@ class OAuthAttemptRepositoryTest {
 		assertEquals(Optional.empty(), repository.consume(otherBrowserSessionId, "latest-state"));
 		assertEquals(Optional.of("latest-request"), repository.consume(browserSessionId, "latest-state"));
 		assertEquals(Optional.empty(), repository.consume(browserSessionId, "latest-state"));
+		assertTrue(repository.isLatest(browserSessionId, "latest-state"));
+		repository.saveLatest(browserSessionId, "replacement-state", "replacement-request");
+		assertFalse(repository.isLatest(browserSessionId, "latest-state"));
 	}
 
 	// FUNC-AUTH-001, FUNC-AUTH-002: OAuth 요청 복원과 콜백의 일회성 처리를 확인함.

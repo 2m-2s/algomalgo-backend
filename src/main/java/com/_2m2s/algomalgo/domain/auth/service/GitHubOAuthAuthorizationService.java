@@ -1,5 +1,6 @@
 package com._2m2s.algomalgo.domain.auth.service;
 
+import com._2m2s.algomalgo.domain.auth.dto.GitHubOAuthPurpose;
 import com._2m2s.algomalgo.global.error.BusinessException;
 import com._2m2s.algomalgo.global.error.GlobalErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,7 +24,7 @@ public class GitHubOAuthAuthorizationService {
 	static final String PURPOSE_ATTRIBUTE = "purpose";
 	static final String SERVICE_USER_ID_ATTRIBUTE = "service_user_id";
 
-	private static final String GITHUB_REGISTRATION_ID = "github";
+	static final String GITHUB_REGISTRATION_ID = "github";
 	private static final String AUTHORIZATION_BASE_URI = "/oauth2/authorization";
 
 	private final AuthorizationRequestRepository<OAuth2AuthorizationRequest> authorizationRequests;
@@ -40,8 +41,8 @@ public class GitHubOAuthAuthorizationService {
 	// FUNC-AUTH-001: 검증된 사용자 ID로 요청 목적을 확인하고, 홈으로 갈 때는 빈 값을 반환함.
 	public Optional<URI> prepareRedirect(HttpServletRequest request, HttpServletResponse response,
 			Long authenticatedUserId) {
-		Purpose purpose = resolvePurpose(request.getParameterValues("purpose"));
-		boolean repositoryConnect = purpose == Purpose.REPOSITORY_CONNECT;
+		GitHubOAuthPurpose purpose = resolvePurpose(request.getParameterValues("purpose"));
+		boolean repositoryConnect = purpose == GitHubOAuthPurpose.REPOSITORY_CONNECT;
 		boolean authenticated = authenticatedUserId != null && request.getSession(false) != null;
 
 		if (repositoryConnect && !authenticated) {
@@ -72,15 +73,15 @@ public class GitHubOAuthAuthorizationService {
 	}
 
 	// FUNC-AUTH-001: 목적이 생략되면 LOGIN으로 처리하고 중복되거나 알 수 없는 목적은 거절함.
-	private static Purpose resolvePurpose(String[] values) {
+	private static GitHubOAuthPurpose resolvePurpose(String[] values) {
 		if (values == null) {
-			return Purpose.LOGIN;
+			return GitHubOAuthPurpose.LOGIN;
 		}
 		if (values.length != 1) {
 			throw new BusinessException(GlobalErrorCode.INVALID_INPUT);
 		}
 		try {
-			return Purpose.valueOf(values[0]);
+			return GitHubOAuthPurpose.valueOf(values[0]);
 		} catch (IllegalArgumentException e) {
 			throw new BusinessException(GlobalErrorCode.INVALID_INPUT);
 		}
@@ -99,11 +100,5 @@ public class GitHubOAuthAuthorizationService {
 					}
 				}));
 		return resolver;
-	}
-
-	private enum Purpose {
-		LOGIN,
-		WITHDRAWAL_CANCEL,
-		REPOSITORY_CONNECT
 	}
 }

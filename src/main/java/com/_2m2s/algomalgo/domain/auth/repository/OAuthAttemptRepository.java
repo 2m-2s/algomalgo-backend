@@ -54,6 +54,12 @@ public class OAuthAttemptRepository {
 		return findMatching(browserSessionId, state, true);
 	}
 
+	// FUNC-AUTH-002: 이미 소모된 요청도 만료 전 최신 시도인지 state 표식으로 확인함.
+	public boolean isLatest(String browserSessionId, String state) {
+		return browserSessionId != null && state != null
+				&& state.equals(redis.<String, String>opsForHash().get(KEY_PREFIX + browserSessionId, "state"));
+	}
+
 	private Optional<String> findMatching(String browserSessionId, String state, boolean consume) {
 		if (browserSessionId == null || state == null || state.isBlank()) {
 			return Optional.empty();
