@@ -32,6 +32,13 @@ public class OAuthAttemptRepository {
 			return request or nil
 			""", String.class);
 
+	private static final RedisScript<Long> CLAIM_ISSUANCE = RedisScript.of("""
+			if redis.call('HGET', KEYS[1], 'state') ~= ARGV[1] or redis.call('HEXISTS', KEYS[1], 'request') == 1 then
+				return 0
+			end
+			return redis.call('DEL', KEYS[1])
+			""", Long.class);
+
 	private final StringRedisTemplate redis;
 
 	public OAuthAttemptRepository(StringRedisTemplate redis) {
@@ -58,6 +65,11 @@ public class OAuthAttemptRepository {
 	public boolean isLatest(String browserSessionId, String state) {
 		return browserSessionId != null && state != null
 				&& state.equals(redis.<String, String>opsForHash().get(KEY_PREFIX + browserSessionId, "state"));
+	}
+
+	// FUNC-AUTH-002, FUNC-AUTH-006: 이미 소모한 최신 시도의 세션 발급 자격을 원자적으로 한 번만 사용함.
+	public boolean claimSessionIssuance(String browserSessionId, String state) {
+		return Long.valueOf(1).equals(redis.execute(CLAIM_ISSUANCE, List.of(KEY_PREFIX + browserSessionId), state));
 	}
 
 	private Optional<String> findMatching(String browserSessionId, String state, boolean consume) {

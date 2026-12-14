@@ -1,5 +1,6 @@
 package com._2m2s.algomalgo.domain.auth.repository;
 
+import com._2m2s.algomalgo.domain.auth.entity.AccountStatus;
 import com._2m2s.algomalgo.domain.auth.entity.User;
 import jakarta.persistence.LockModeType;
 import java.util.Optional;
@@ -14,6 +15,9 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
 	// FUNC-AUTH-002: 검증된 GitHub 고유 ID와 연결된 서비스 계정을 조회함.
 	Optional<User> findByGithubId(long githubId);
+
+	// FUNC-AUTH-005, FUNC-AUTH-006: 계정 상태와 세션 발급 버전이 모두 일치하는지 확인함.
+	boolean existsByIdAndStatusAndSessionVersion(long id, AccountStatus status, long sessionVersion);
 
 	// FUNC-AUTH-002: 계정 상태 확인과 프로필 갱신이 끝날 때까지 해당 행을 잠금.
 	@Lock(LockModeType.PESSIMISTIC_WRITE)

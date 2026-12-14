@@ -108,6 +108,18 @@ class GitHubOAuthCallbackService {
 		}
 	}
 
+	// FUNC-AUTH-002, FUNC-AUTH-006: 계정 처리 뒤에도 유효한 시도만 한 번 세션 발급으로 넘김.
+	void claimSessionIssuance(HttpServletRequest request, VerifiedExchange exchange) {
+		requireLatest(request, exchange);
+		try {
+			if (!attempts.claimSessionIssuance(exchange.browserSessionId(), exchange.authorization().getState())) {
+				throw new BusinessException(AuthErrorCode.INVALID_OAUTH_STATE);
+			}
+		} catch (DataAccessException e) {
+			throw new BusinessException(GlobalErrorCode.SERVICE_UNAVAILABLE);
+		}
+	}
+
 	// FUNC-AUTH-002: 서버가 저장한 GitHub 요청과 인증 목적만 신뢰함.
 	private static GitHubOAuthPurpose resolveSavedPurpose(OAuth2AuthorizationRequest authorization) {
 		if (authorization == null

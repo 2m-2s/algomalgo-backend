@@ -1,11 +1,13 @@
 package com._2m2s.algomalgo.global.config;
 
 import java.util.List;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -13,6 +15,11 @@ import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResp
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
 import org.springframework.security.oauth2.client.endpoint.RestClientAuthorizationCodeTokenResponseClient;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
+import org.springframework.security.web.context.DelegatingSecurityContextRepository;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -30,8 +37,12 @@ public class SecurityConfig {
 	}
 
 	@Bean
-	public SecurityFilterChain filterChain(HttpSecurity http, Environment environment) throws Exception {
+	public SecurityFilterChain filterChain(HttpSecurity http, Environment environment,
+			SecurityContextRepository contexts,
+			@Qualifier("loginSessionAuthorization") AuthorizationManager<RequestAuthorizationContext> loginSessions)
+			throws Exception {
 		http.csrf(AbstractHttpConfigurer::disable)
+				.securityContext(context -> context.securityContextRepository(contexts))
 				.cors(cors -> cors.configurationSource(corsConfigurationSource()))
 				.formLogin(AbstractHttpConfigurer::disable)
 				.httpBasic(AbstractHttpConfigurer::disable)
@@ -49,9 +60,16 @@ public class SecurityConfig {
 								"/v3/api-docs", "/v3/api-docs/**").permitAll();
 					}
 
-					auth.anyRequest().authenticated();
+					auth.anyRequest().access(loginSessions);
 				});
 		return http.build();
+	}
+
+	// FUNC-AUTH-006: 필터와 로그인 발급 코드가 같은 요청·세션 인증 저장소를 사용함.
+	@Bean
+	public SecurityContextRepository securityContextRepository() {
+		return new DelegatingSecurityContextRepository(
+				new RequestAttributeSecurityContextRepository(), new HttpSessionSecurityContextRepository());
 	}
 
 	// FUNC-AUTH-002: 인가 코드와 PKCE 검증값을 제공자 토큰 엔드포인트로 전송하는 클라이언트임.
