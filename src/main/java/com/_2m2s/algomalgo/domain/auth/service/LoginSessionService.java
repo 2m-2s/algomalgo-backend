@@ -23,6 +23,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.stereotype.Service;
 
 /** FUNC-AUTH-005, FUNC-AUTH-006 서비스 로그인 세션을 발급하고 보호 요청에서 유효성을 검증함. */
@@ -34,10 +35,12 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 
 	private final UserRepository users;
 	private final SecurityContextRepository contexts;
+	private final CsrfTokenRepository csrfTokens;
 
-	LoginSessionService(UserRepository users, SecurityContextRepository contexts) {
+	LoginSessionService(UserRepository users, SecurityContextRepository contexts, CsrfTokenRepository csrfTokens) {
 		this.users = users;
 		this.contexts = contexts;
+		this.csrfTokens = csrfTokens;
 	}
 
 	// FUNC-AUTH-006: 로그인 직전 계정을 확인하고 브라우저 세션 ID를 교체한 뒤 인증 정보를 저장함.
@@ -63,6 +66,11 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 		context.setAuthentication(authentication);
 		contexts.saveContext(context, request, response);
 		SecurityContextHolder.setContext(context);
+
+		// FUNC-AUTH-002: 브라우저에 기존 CSRF 쿠키가 있으면 로그인 성공 시 새 토큰으로 교체함.
+		if (csrfTokens.loadToken(request) != null) {
+			csrfTokens.saveToken(csrfTokens.generateToken(request), request, response);
+		}
 	}
 
 	// FUNC-AUTH-001: 유효한 로그인 세션의 사용자 ID를 마지막 인증 시각 갱신 없이 가져옴.

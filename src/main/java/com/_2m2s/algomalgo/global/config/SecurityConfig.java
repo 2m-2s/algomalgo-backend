@@ -20,6 +20,8 @@ import org.springframework.security.web.context.DelegatingSecurityContextReposit
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -38,10 +40,10 @@ public class SecurityConfig {
 
 	@Bean
 	public SecurityFilterChain filterChain(HttpSecurity http, Environment environment,
-			SecurityContextRepository contexts,
+			SecurityContextRepository contexts, CsrfTokenRepository csrfTokens,
 			@Qualifier("loginSessionAuthorization") AuthorizationManager<RequestAuthorizationContext> loginSessions)
 			throws Exception {
-		http.csrf(AbstractHttpConfigurer::disable)
+		http.csrf(csrf -> csrf.spa().csrfTokenRepository(csrfTokens))
 				.securityContext(context -> context.securityContextRepository(contexts))
 				.cors(cors -> cors.configurationSource(corsConfigurationSource()))
 				.formLogin(AbstractHttpConfigurer::disable)
@@ -70,6 +72,14 @@ public class SecurityConfig {
 	public SecurityContextRepository securityContextRepository() {
 		return new DelegatingSecurityContextRepository(
 				new RequestAttributeSecurityContextRepository(), new HttpSessionSecurityContextRepository());
+	}
+
+	// FUNC-AUTH-002: SPA가 읽는 CSRF 쿠키에 SameSite=Lax를 적용하고 로그인 발급 코드와 저장소를 공유함.
+	@Bean
+	public CsrfTokenRepository csrfTokenRepository() {
+		var repository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+		repository.setCookieCustomizer(cookie -> cookie.sameSite("Lax"));
+		return repository;
 	}
 
 	// FUNC-AUTH-002: 인가 코드와 PKCE 검증값을 제공자 토큰 엔드포인트로 전송하는 클라이언트임.

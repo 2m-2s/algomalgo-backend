@@ -1,6 +1,8 @@
 package com._2m2s.algomalgo.domain.auth.service;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -9,7 +11,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -30,6 +35,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
@@ -41,16 +50,25 @@ import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.springframework.web.util.UriUtils;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-		properties = "app.frontend-url=https://frontend.example.test")
-@AutoConfigureMockMvc
+		properties = {"app.frontend-url=https://frontend.example.test",
+				"app.cors.allowed-origins=https://frontend.example.test"})
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+@Import(GitHubOAuthHttpServiceTest.CsrfWriteProbe.class)
 class GitHubOAuthHttpServiceTest {
 
 	private static final String START = "/oauth2/authorization/github";
 	private static final String CALLBACK = "/login/oauth2/code/github";
+	private static final String CSRF_PROBE = "/api/test/csrf-write";
+	private static final String FRONTEND = "https://frontend.example.test";
+	private static final String CSRF_COOKIE = "XSRF-TOKEN";
+	private static final String CSRF_HEADER = "X-XSRF-TOKEN";
 
 	@Autowired
 	private MockMvc mvc;
@@ -96,6 +114,11 @@ class GitHubOAuthHttpServiceTest {
 		assertTrue(browserCookie.getSecure());
 		assertNotNull(redisSessions.findById(originalId));
 		String state = readState(started.getHeader("Location"));
+		Cookie preLoginCsrf = started.getCookie(CSRF_COOKIE);
+		assertNotNull(preLoginCsrf);
+		assertFalse(preLoginCsrf.isHttpOnly());
+		assertTrue(preLoginCsrf.getSecure());
+		assertEquals("Lax", preLoginCsrf.getAttribute("SameSite"));
 		long githubId = ThreadLocalRandom.current().nextLong(1L << 53, Long.MAX_VALUE);
 		var user = users.save(new User(githubId, "session-fixture", "https://example.test/avatar.png", null));
 		userId = user.getId();
@@ -103,7 +126,7 @@ class GitHubOAuthHttpServiceTest {
 				.tokenType(OAuth2AccessToken.TokenType.BEARER).build());
 		when(logins.resolveAccount(any(), any())).thenReturn(new LoginAccount(userId, user.getSessionVersion()));
 
-		var response = mvc.perform(get(CALLBACK).secure(true).cookie(browserCookie)
+		var response = mvc.perform(get(CALLBACK).secure(true).cookie(browserCookie, preLoginCsrf)
 						.param("state", state).param("code", "fixture-code").header("User-Agent", "fixture-browser"))
 				.andExpect(status().isFound())
 				.andExpect(redirectedUrl("https://frontend.example.test/home"))
@@ -118,6 +141,9 @@ class GitHubOAuthHttpServiceTest {
 		assertNull(redisSessions.findById(originalId));
 		assertTrue(issuedCookie.isHttpOnly());
 		assertTrue(issuedCookie.getSecure());
+		Cookie issuedCsrf = response.getCookie(CSRF_COOKIE);
+		assertNotNull(issuedCsrf);
+		assertFalse(preLoginCsrf.getValue().equals(issuedCsrf.getValue()));
 
 		Session stored = redisSessions.findById(newId);
 		assertNotNull(stored);
@@ -138,12 +164,36 @@ class GitHubOAuthHttpServiceTest {
 
 		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isNotFound());
 
+		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf))
+				.andExpect(status().isForbidden());
+		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf)
+						.header(CSRF_HEADER, preLoginCsrf.getValue()))
+				.andExpect(status().isForbidden());
+		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf)
+						.header(HttpHeaders.ORIGIN, FRONTEND).header(CSRF_HEADER, issuedCsrf.getValue()))
+				.andExpect(status().isNoContent())
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, FRONTEND))
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
+
 		jdbc.update("UPDATE users SET session_version = session_version + 1 WHERE id = ?", userId);
 		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isForbidden());
 		var revoked = mvc.perform(get(START).secure(true).cookie(issuedCookie))
 				.andExpect(status().isFound())
 				.andReturn().getResponse();
 		readState(revoked.getHeader("Location"));
+	}
+
+	// FUNC-AUTH-002: 허용된 프런트 출처의 CSRF 헤더 사전 요청이 통과하는지 확인함.
+	@Test
+	void corsPreflightAllowsCsrfHeaderWithCredentials() throws Exception {
+		mvc.perform(options(CSRF_PROBE).secure(true)
+						.header(HttpHeaders.ORIGIN, FRONTEND)
+						.header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+						.header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, CSRF_HEADER))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, FRONTEND))
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"))
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, containsString(CSRF_HEADER)));
 	}
 
 	// FUNC-AUTH-002: 유효하지 않은 state로는 인가 코드를 교환하지 않고 실패 화면으로 이동함.
@@ -175,6 +225,15 @@ class GitHubOAuthHttpServiceTest {
 			assertNull(response.getCookie("SESSION"));
 		}
 		verifyNoInteractions(tokenClient, logins);
+	}
+
+	@RestController
+	static class CsrfWriteProbe {
+
+		@PostMapping(CSRF_PROBE)
+		@ResponseStatus(HttpStatus.NO_CONTENT)
+		void accept() {
+		}
 	}
 
 	private static String readState(String location) {
