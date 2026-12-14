@@ -65,22 +65,25 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 		SecurityContextHolder.setContext(context);
 	}
 
+	// FUNC-AUTH-001: 유효한 로그인 세션의 사용자 ID를 마지막 인증 시각 갱신 없이 가져옴.
+	Long currentUserId(HttpSession session) {
+		if (session == null) {
+			return null;
+		}
+		Authentication current = SecurityContextHolder.getContext().getAuthentication();
+		var principal = resolveCurrentPrincipal(current, session, Instant.now());
+		return principal == null ? null : principal.userId();
+	}
+
 	// FUNC-AUTH-005, FUNC-AUTH-006: 현재 계정 버전과 마지막 인증 시각을 검사하고 통과한 요청만 시각을 갱신함.
 	@Override
 	public AuthorizationDecision authorize(Supplier<? extends Authentication> authentication,
 			RequestAuthorizationContext context) {
 		try {
 			Authentication current = authentication.get();
-			if (current == null || !current.isAuthenticated()
-					|| !(current.getPrincipal() instanceof LoginSessionPrincipal principal)) {
-				return new AuthorizationDecision(false);
-			}
-
 			HttpSession session = context.getRequest().getSession(false);
 			Instant now = Instant.now();
-			if (session == null || !(session.getAttribute(LAST_AUTHENTICATED_AT) instanceof Instant lastAccess)
-					|| !lastAccess.plus(LOGIN_IDLE_TIMEOUT).isAfter(now)
-					|| !isCurrent(principal.userId(), principal.sessionVersion())) {
+			if (resolveCurrentPrincipal(current, session, now) == null) {
 				return new AuthorizationDecision(false);
 			}
 
@@ -103,7 +106,17 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 		}
 	}
 
-	private boolean isCurrent(long userId, long sessionVersion) {
-		return users.existsByIdAndStatusAndSessionVersion(userId, AccountStatus.ACTIVE, sessionVersion);
+	// FUNC-AUTH-005, FUNC-AUTH-006: 실제 세션과 유휴 만료 시각, 현재 계정의 상태와 버전을 확인함.
+	private LoginSessionPrincipal resolveCurrentPrincipal(Authentication authentication, HttpSession session,
+			Instant now) {
+		if (session == null || authentication == null || !authentication.isAuthenticated()
+				|| !(authentication.getPrincipal() instanceof LoginSessionPrincipal principal)
+				|| !(session.getAttribute(LAST_AUTHENTICATED_AT) instanceof Instant lastAccess)
+				|| !lastAccess.plus(LOGIN_IDLE_TIMEOUT).isAfter(now)
+				|| !users.existsByIdAndStatusAndSessionVersion(principal.userId(), AccountStatus.ACTIVE,
+						principal.sessionVersion())) {
+			return null;
+		}
+		return principal;
 	}
 }

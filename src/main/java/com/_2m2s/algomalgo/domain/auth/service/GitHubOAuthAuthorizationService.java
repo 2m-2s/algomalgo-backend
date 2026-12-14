@@ -41,7 +41,12 @@ public class GitHubOAuthAuthorizationService {
 	// FUNC-AUTH-001: 검증된 사용자 ID로 요청 목적을 확인하고, 홈으로 갈 때는 빈 값을 반환함.
 	public Optional<URI> prepareRedirect(HttpServletRequest request, HttpServletResponse response,
 			Long authenticatedUserId) {
-		GitHubOAuthPurpose purpose = resolvePurpose(request.getParameterValues("purpose"));
+		return prepareRedirect(request, response, authenticatedUserId, resolvePurpose(request));
+	}
+
+	// FUNC-AUTH-001: 검증한 목적에 맞는 인가 요청을 만들어 브라우저 세션과 함께 저장함.
+	Optional<URI> prepareRedirect(HttpServletRequest request, HttpServletResponse response,
+			Long authenticatedUserId, GitHubOAuthPurpose purpose) {
 		boolean repositoryConnect = purpose == GitHubOAuthPurpose.REPOSITORY_CONNECT;
 		boolean authenticated = authenticatedUserId != null && request.getSession(false) != null;
 
@@ -73,7 +78,8 @@ public class GitHubOAuthAuthorizationService {
 	}
 
 	// FUNC-AUTH-001: 목적이 생략되면 LOGIN으로 처리하고 중복되거나 알 수 없는 목적은 거절함.
-	private static GitHubOAuthPurpose resolvePurpose(String[] values) {
+	static GitHubOAuthPurpose resolvePurpose(HttpServletRequest request) {
+		String[] values = request.getParameterValues("purpose");
 		if (values == null) {
 			return GitHubOAuthPurpose.LOGIN;
 		}

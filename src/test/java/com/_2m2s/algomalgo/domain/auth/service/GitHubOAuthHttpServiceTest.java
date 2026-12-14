@@ -18,6 +18,7 @@ import com._2m2s.algomalgo.domain.auth.dto.LoginSessionPrincipal;
 import com._2m2s.algomalgo.domain.auth.entity.User;
 import com._2m2s.algomalgo.domain.auth.repository.UserRepository;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -30,9 +31,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
@@ -51,13 +49,11 @@ import org.springframework.web.util.UriUtils;
 @AutoConfigureMockMvc
 class GitHubOAuthHttpServiceTest {
 
+	private static final String START = "/oauth2/authorization/github";
 	private static final String CALLBACK = "/login/oauth2/code/github";
 
 	@Autowired
 	private MockMvc mvc;
-
-	@Autowired
-	private GitHubOAuthAuthorizationService authorization;
 
 	@Autowired
 	private SessionRepository<? extends Session> redisSessions;
@@ -85,11 +81,21 @@ class GitHubOAuthHttpServiceTest {
 		}
 	}
 
-	// FUNC-AUTH-002, FUNC-AUTH-006: 콜백 후 세션 ID를 교체하고 새 인증을 Redis에서 사용할 수 있는지 확인함.
+	// FUNC-AUTH-001, FUNC-AUTH-002, FUNC-AUTH-006: 시작부터 콜백과 Redis 로그인 세션 발급까지 확인함.
 	@Test
 	void callbackRotatesSessionAndPersistsAuthentication() throws Exception {
-		String originalId = createSession(redisSessions);
-		String state = start(originalId);
+		var started = mvc.perform(get(START).secure(true))
+				.andExpect(status().isFound())
+				.andExpect(content().string(""))
+				.andReturn().getResponse();
+		Cookie browserCookie = started.getCookie("SESSION");
+		assertNotNull(browserCookie);
+		String originalId = readSessionId(browserCookie);
+		sessionIds.add(originalId);
+		assertTrue(browserCookie.isHttpOnly());
+		assertTrue(browserCookie.getSecure());
+		assertNotNull(redisSessions.findById(originalId));
+		String state = readState(started.getHeader("Location"));
 		long githubId = ThreadLocalRandom.current().nextLong(1L << 53, Long.MAX_VALUE);
 		var user = users.save(new User(githubId, "session-fixture", "https://example.test/avatar.png", null));
 		userId = user.getId();
@@ -97,7 +103,7 @@ class GitHubOAuthHttpServiceTest {
 				.tokenType(OAuth2AccessToken.TokenType.BEARER).build());
 		when(logins.resolveAccount(any(), any())).thenReturn(new LoginAccount(userId, user.getSessionVersion()));
 
-		var response = mvc.perform(get(CALLBACK).secure(true).cookie(cookie(originalId))
+		var response = mvc.perform(get(CALLBACK).secure(true).cookie(browserCookie)
 						.param("state", state).param("code", "fixture-code").header("User-Agent", "fixture-browser"))
 				.andExpect(status().isFound())
 				.andExpect(redirectedUrl("https://frontend.example.test/home"))
@@ -106,7 +112,7 @@ class GitHubOAuthHttpServiceTest {
 
 		Cookie issuedCookie = response.getCookie("SESSION");
 		assertNotNull(issuedCookie);
-		String newId = new String(Base64.getDecoder().decode(issuedCookie.getValue()), StandardCharsets.UTF_8);
+		String newId = readSessionId(issuedCookie);
 		sessionIds.add(newId);
 		assertNotEquals(originalId, newId);
 		assertNull(redisSessions.findById(originalId));
@@ -123,19 +129,32 @@ class GitHubOAuthHttpServiceTest {
 		assertEquals("fixture-browser", principal.userAgent());
 		assertNotNull(principal.managementId());
 
+		var alreadyLoggedIn = mvc.perform(get(START).secure(true).cookie(issuedCookie).param("purpose", "LOGIN"))
+				.andExpect(status().isFound())
+				.andExpect(redirectedUrl("https://frontend.example.test/home"))
+				.andReturn().getResponse();
+		assertNull(alreadyLoggedIn.getCookie("SESSION"));
+		assertNotNull(redisSessions.findById(newId));
+
 		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isNotFound());
 
 		jdbc.update("UPDATE users SET session_version = session_version + 1 WHERE id = ?", userId);
 		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isForbidden());
+		var revoked = mvc.perform(get(START).secure(true).cookie(issuedCookie))
+				.andExpect(status().isFound())
+				.andReturn().getResponse();
+		readState(revoked.getHeader("Location"));
 	}
 
 	// FUNC-AUTH-002: 유효하지 않은 state로는 인가 코드를 교환하지 않고 실패 화면으로 이동함.
 	@Test
 	void invalidStateRedirectsToLanding() throws Exception {
-		String originalId = createSession(redisSessions);
-		start(originalId);
+		var started = mvc.perform(get(START)).andExpect(status().isFound()).andReturn().getResponse();
+		Cookie browserCookie = started.getCookie("SESSION");
+		assertNotNull(browserCookie);
+		sessionIds.add(readSessionId(browserCookie));
 
-		mvc.perform(get(CALLBACK).cookie(cookie(originalId))
+		mvc.perform(get(CALLBACK).cookie(browserCookie)
 						.param("state", "invalid-fixture-state").param("code", "fixture-code"))
 				.andExpect(status().isFound())
 				.andExpect(redirectedUrl("https://frontend.example.test?errorCode=INVALID_OAUTH_STATE"));
@@ -143,22 +162,34 @@ class GitHubOAuthHttpServiceTest {
 		verifyNoInteractions(tokenClient, logins);
 	}
 
-	private <S extends Session> String createSession(SessionRepository<S> repository) {
-		S session = repository.createSession();
-		repository.save(session);
-		sessionIds.add(session.getId());
-		return session.getId();
+	// FUNC-AUTH-001: 처리 범위 밖의 목적과 중복 파라미터는 인증 시도나 브라우저 세션을 만들지 않음.
+	@Test
+	void unsupportedOrDuplicatePurposeRedirectsToLanding() throws Exception {
+		for (String[] purpose : new String[][] {{"REPOSITORY_CONNECT"}, {"WITHDRAWAL_CANCEL"}, {"UNKNOWN"},
+				{"LOGIN", "LOGIN"}}) {
+			var response = mvc.perform(get(START).param("purpose", purpose))
+					.andExpect(status().isFound())
+					.andExpect(redirectedUrl("https://frontend.example.test?errorCode=INVALID_INPUT"))
+					.andExpect(content().string(""))
+					.andReturn().getResponse();
+			assertNull(response.getCookie("SESSION"));
+		}
+		verifyNoInteractions(tokenClient, logins);
 	}
 
-	private String start(String sessionId) {
-		var request = new MockHttpServletRequest("GET", "/oauth2/authorization/github");
-		request.setSession(new MockHttpSession(null, sessionId));
-		var uri = authorization.prepareRedirect(request, new MockHttpServletResponse(), null).orElseThrow();
-		String encodedState = UriComponentsBuilder.fromUri(uri).build(true).getQueryParams().getFirst("state");
-		return UriUtils.decode(encodedState, StandardCharsets.UTF_8);
+	private static String readState(String location) {
+		URI redirect = URI.create(location);
+		assertEquals("https", redirect.getScheme());
+		assertEquals("github.com", redirect.getHost());
+		assertEquals("/login/oauth/authorize", redirect.getPath());
+		var query = UriComponentsBuilder.fromUri(redirect).build(true).getQueryParams();
+		assertEquals("S256", query.getFirst("code_challenge_method"));
+		String state = query.getFirst("state");
+		assertNotNull(state);
+		return UriUtils.decode(state, StandardCharsets.UTF_8);
 	}
 
-	private static Cookie cookie(String sessionId) {
-		return new Cookie("SESSION", Base64.getEncoder().encodeToString(sessionId.getBytes(StandardCharsets.UTF_8)));
+	private static String readSessionId(Cookie cookie) {
+		return new String(Base64.getDecoder().decode(cookie.getValue()), StandardCharsets.UTF_8);
 	}
 }
