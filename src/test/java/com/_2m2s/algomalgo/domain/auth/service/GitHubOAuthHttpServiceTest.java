@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -27,9 +29,12 @@ import jakarta.servlet.http.Cookie;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -42,7 +47,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
@@ -54,6 +61,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultMatcher;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -64,12 +72,14 @@ import org.springframework.web.util.UriUtils;
 		properties = {"app.frontend-url=https://frontend.example.test",
 				"app.cors.allowed-origins=https://frontend.example.test"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-@Import(GitHubOAuthHttpServiceTest.CsrfWriteProbe.class)
+@Import(GitHubOAuthHttpServiceTest.ProtectedApiProbe.class)
 class GitHubOAuthHttpServiceTest {
 
 	private static final String START = "/oauth2/authorization/github";
 	private static final String CALLBACK = "/login/oauth2/code/github";
 	private static final String CSRF_PROBE = "/api/test/csrf-write";
+	private static final String SESSION_READ_PROBE = "/api/test/session-read";
+	private static final String LAST_AUTHENTICATED_AT = LoginSessionService.class.getName() + ".lastAuthenticatedAt";
 	private static final String FRONTEND = "https://frontend.example.test";
 	private static final String CSRF_COOKIE = "XSRF-TOKEN";
 	private static final String CSRF_HEADER = "X-XSRF-TOKEN";
@@ -194,6 +204,36 @@ class GitHubOAuthHttpServiceTest {
 		readState(revoked.getHeader("Location"));
 	}
 
+	// FUNC-AUTH-005, FUNC-AUTH-006: 마지막 인증부터 5시간이 되는 경계에서 보호 요청을 검증함.
+	@Test
+	void protectedRequestExpiresAtFiveHoursSinceLastAuthentication() throws Exception {
+		long githubId = ThreadLocalRandom.current().nextLong(1L << 53, Long.MAX_VALUE);
+		var user = users.save(new User(githubId, "session-idle-fixture", "https://example.test/avatar.png", null));
+		userId = user.getId();
+
+		Instant now = Instant.now();
+		Instant fiveHoursAgo = now.minus(Duration.ofHours(5));
+		Cookie before = saveLoginSession(redisSessions, user, fiveHoursAgo.plusNanos(1));
+		Cookie at = saveLoginSession(redisSessions, user, fiveHoursAgo);
+		Cookie after = saveLoginSession(redisSessions, user, fiveHoursAgo.minusNanos(1));
+
+		try (var time = mockStatic(Instant.class, CALLS_REAL_METHODS)) {
+			time.when(Instant::now).thenReturn(now);
+			mvc.perform(get(SESSION_READ_PROBE).secure(true).cookie(before))
+					.andExpect(status().isOk());
+			mvc.perform(get(SESSION_READ_PROBE).secure(true).cookie(at))
+					.andExpect(status().isUnauthorized())
+					.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED));
+			mvc.perform(get(SESSION_READ_PROBE).secure(true).cookie(after))
+					.andExpect(status().isUnauthorized())
+					.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED));
+		}
+
+		assertEquals(now, readLastAuthenticatedAt(before));
+		assertEquals(fiveHoursAgo, readLastAuthenticatedAt(at));
+		assertEquals(fiveHoursAgo.minusNanos(1), readLastAuthenticatedAt(after));
+	}
+
 	// FUNC-AUTH-005: 비로그인 응답은 브라우저의 Accept 헤더와 관계없이 공통 JSON을 반환함.
 	@Test
 	void anonymousProtectedRequestReturnsJsonWithoutCreatingSession() throws Exception {
@@ -264,7 +304,11 @@ class GitHubOAuthHttpServiceTest {
 	}
 
 	@RestController
-	static class CsrfWriteProbe {
+	static class ProtectedApiProbe {
+
+		@GetMapping(SESSION_READ_PROBE)
+		void read() {
+		}
 
 		@PostMapping(CSRF_PROBE)
 		@ResponseStatus(HttpStatus.NO_CONTENT)
@@ -291,6 +335,30 @@ class GitHubOAuthHttpServiceTest {
 		String state = query.getFirst("state");
 		assertNotNull(state);
 		return UriUtils.decode(state, StandardCharsets.UTF_8);
+	}
+
+	// FUNC-AUTH-006: Redis 세션 TTL은 새로 시작하고 마지막 인증 시각만 경계 조건에 맞춰 저장함.
+	private <S extends Session> Cookie saveLoginSession(SessionRepository<S> sessions, User user,
+			Instant lastAuthenticatedAt) {
+		S session = sessions.createSession();
+		session.setMaxInactiveInterval(Duration.ofHours(5));
+		session.setAttribute(LAST_AUTHENTICATED_AT, lastAuthenticatedAt);
+		var principal = new LoginSessionPrincipal(user.getId(), user.getSessionVersion(), UUID.randomUUID(),
+				lastAuthenticatedAt.minusSeconds(60), null);
+		var authentication = UsernamePasswordAuthenticationToken.authenticated(principal, null, List.of());
+		session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+				new SecurityContextImpl(authentication));
+		sessions.save(session);
+		sessionIds.add(session.getId());
+		String encodedId = Base64.getEncoder().encodeToString(session.getId().getBytes(StandardCharsets.UTF_8));
+		return new Cookie("SESSION", encodedId);
+	}
+
+	// FUNC-AUTH-006: 보호 요청을 처리한 후 Redis에 기록된 마지막 인증 시각을 읽음.
+	private Instant readLastAuthenticatedAt(Cookie cookie) {
+		Session session = redisSessions.findById(readSessionId(cookie));
+		assertNotNull(session);
+		return session.getAttribute(LAST_AUTHENTICATED_AT);
 	}
 
 	private static String readSessionId(Cookie cookie) {
