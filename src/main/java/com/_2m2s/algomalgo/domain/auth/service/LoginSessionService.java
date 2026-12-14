@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationManager;
@@ -83,7 +84,7 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 		return principal == null ? null : principal.userId();
 	}
 
-	// FUNC-AUTH-005, FUNC-AUTH-006: 현재 계정 버전과 마지막 인증 시각을 검사하고 통과한 요청만 시각을 갱신함.
+	// FUNC-AUTH-005, FUNC-AUTH-006: 유효한 로그인만 접근을 허용하고 만료·무효 세션은 재인증으로 보냄.
 	@Override
 	public AuthorizationDecision authorize(Supplier<? extends Authentication> authentication,
 			RequestAuthorizationContext context) {
@@ -92,7 +93,7 @@ class LoginSessionService implements AuthorizationManager<RequestAuthorizationCo
 			HttpSession session = context.getRequest().getSession(false);
 			Instant now = Instant.now();
 			if (resolveCurrentPrincipal(current, session, now) == null) {
-				return new AuthorizationDecision(false);
+				throw new InsufficientAuthenticationException("A valid login session is required");
 			}
 
 			session.setAttribute(LAST_AUTHENTICATED_AT, now);

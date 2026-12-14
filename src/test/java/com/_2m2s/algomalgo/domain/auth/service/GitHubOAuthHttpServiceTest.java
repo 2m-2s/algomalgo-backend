@@ -22,6 +22,7 @@ import com._2m2s.algomalgo.domain.auth.dto.LoginAccount;
 import com._2m2s.algomalgo.domain.auth.dto.LoginSessionPrincipal;
 import com._2m2s.algomalgo.domain.auth.entity.User;
 import com._2m2s.algomalgo.domain.auth.repository.UserRepository;
+import com._2m2s.algomalgo.global.error.GlobalErrorCode;
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
@@ -49,7 +51,9 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -163,12 +167,17 @@ class GitHubOAuthHttpServiceTest {
 		assertNotNull(redisSessions.findById(newId));
 
 		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isNotFound());
+		mvc.perform(get("/api/session-check").secure(true).cookie(browserCookie))
+				.andExpect(status().isUnauthorized())
+				.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED));
 
 		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf))
-				.andExpect(status().isForbidden());
+				.andExpect(status().isForbidden())
+				.andExpect(apiError(GlobalErrorCode.INVALID_CSRF_TOKEN));
 		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf)
 						.header(CSRF_HEADER, preLoginCsrf.getValue()))
-				.andExpect(status().isForbidden());
+				.andExpect(status().isForbidden())
+				.andExpect(apiError(GlobalErrorCode.INVALID_CSRF_TOKEN));
 		mvc.perform(post(CSRF_PROBE).secure(true).cookie(issuedCookie, issuedCsrf)
 						.header(HttpHeaders.ORIGIN, FRONTEND).header(CSRF_HEADER, issuedCsrf.getValue()))
 				.andExpect(status().isNoContent())
@@ -176,11 +185,38 @@ class GitHubOAuthHttpServiceTest {
 				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
 
 		jdbc.update("UPDATE users SET session_version = session_version + 1 WHERE id = ?", userId);
-		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/session-check").secure(true).cookie(issuedCookie))
+				.andExpect(status().isUnauthorized())
+				.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED));
 		var revoked = mvc.perform(get(START).secure(true).cookie(issuedCookie))
 				.andExpect(status().isFound())
 				.andReturn().getResponse();
 		readState(revoked.getHeader("Location"));
+	}
+
+	// FUNC-AUTH-005: 비로그인 응답은 브라우저의 Accept 헤더와 관계없이 공통 JSON을 반환함.
+	@Test
+	void anonymousProtectedRequestReturnsJsonWithoutCreatingSession() throws Exception {
+		var response = mvc.perform(get("/api/session-check").secure(true).accept(MediaType.TEXT_HTML))
+				.andExpect(status().isUnauthorized())
+				.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED))
+				.andReturn().getResponse();
+		assertNull(response.getCookie("SESSION"));
+	}
+
+	// FUNC-AUTH-005: 비로그인 상태 변경 요청의 CSRF 실패와 인증 실패를 구분함.
+	@Test
+	void missingCsrfIsRejectedBeforeAuthentication() throws Exception {
+		var response = mvc.perform(post(CSRF_PROBE).secure(true).accept(MediaType.TEXT_HTML))
+				.andExpect(status().isForbidden())
+				.andExpect(apiError(GlobalErrorCode.INVALID_CSRF_TOKEN))
+				.andReturn().getResponse();
+		Cookie csrf = response.getCookie(CSRF_COOKIE);
+		assertNotNull(csrf);
+
+		mvc.perform(post(CSRF_PROBE).secure(true).cookie(csrf).header(CSRF_HEADER, csrf.getValue()))
+				.andExpect(status().isUnauthorized())
+				.andExpect(apiError(GlobalErrorCode.UNAUTHORIZED));
 	}
 
 	// FUNC-AUTH-002: 허용된 프런트 출처의 CSRF 헤더 사전 요청이 통과하는지 확인함.
@@ -234,6 +270,15 @@ class GitHubOAuthHttpServiceTest {
 		@ResponseStatus(HttpStatus.NO_CONTENT)
 		void accept() {
 		}
+	}
+
+	private static ResultMatcher apiError(GlobalErrorCode code) {
+		return result -> {
+			content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON).match(result);
+			content().json("""
+					{"success":false,"code":"%s","message":"%s","data":null}
+					""".formatted(code.getCode(), code.getMessage()), JsonCompareMode.STRICT).match(result);
+		};
 	}
 
 	private static String readState(String location) {
